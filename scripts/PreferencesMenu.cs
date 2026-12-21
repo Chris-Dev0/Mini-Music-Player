@@ -5,19 +5,31 @@ using static Global;
 public partial class PreferencesMenu : Window
 {
     [Export]
+    private LineEdit _ffmpegPath;
+    [Export]
     private LineEdit _defaultDirectory;
     [Export]
     private OptionButton _scaleButton;
     [Export]
     private OptionButton _sortingButton;
+    [Export]
+    private OptionButton _audioOutputButton;
     private Vector2 _visibleMousePosition;
     private ConfigFile _configFile;
     private PanelContainer _rootContainer;
     public override void _Ready()
     {
-        VisibilityChanged += SetPosition;
+        VisibilityChanged += OnVisible;
         _rootContainer = GetNode<PanelContainer>("PanelContainer");
+        SetScaleZero();
         LoadPreferences();
+    }
+
+    private void OnVisible()
+    {
+        if (!Visible) return;
+        SetPosition();
+        SetupAudioDevice();
     }
 
     private void ExitButtonPressed()
@@ -40,13 +52,17 @@ public partial class PreferencesMenu : Window
         {
             return;
         }
-        SetResolution((int)_configFile.GetValue("Preferences", "Scale", 1));
+        SetResolution((int)_configFile.GetValue("Preferences", "Scale", 0));
         Instance.FirstDirectoryPath = (string)_configFile.GetValue("Preferences", "DefaultDirectory","C:/");
         _defaultDirectory.Text = (string)_configFile.GetValue("Preferences", "DefaultDirectory", "C:/");
         _defaultDirectory.TooltipText = _defaultDirectory.Text;
         var musicSort = (bool)_configFile.GetValue("Preferences", "DefaultSort", false);
         Instance.MusicListAlphabeticalSort = musicSort;
+        Instance.FfmpegPath = (string)_configFile.GetValue("Preferences", "FfmpegPath", "/usr/bin/ffmpeg");
+        _ffmpegPath.Text = Instance.FfmpegPath;
+        _ffmpegPath.TooltipText = _ffmpegPath.Text;
         _sortingButton.Selected = musicSort ? 0 : 1;
+        SetupAudioDevice();
     }
     private void SetPosition()
     {
@@ -78,7 +94,7 @@ public partial class PreferencesMenu : Window
     private void SetResolution(int scale)
     {
         _configFile.SetValue("Preferences", "Scale", scale);
-        _scaleButton.Selected = scale;
+        _scaleButton.Select(scale);
         switch (scale)
         {
             case 0:
@@ -112,6 +128,41 @@ public partial class PreferencesMenu : Window
     {
         Instance.FirstDirectoryPath = ProjectSettings.GlobalizePath(newText) + "/";
         _configFile.SetValue("Preferences", "DefaultDirectory", Instance.FirstDirectoryPath);
+        _defaultDirectory.Text = Instance.FirstDirectoryPath;
+        _defaultDirectory.TooltipText = _defaultDirectory.Text;
+    }
+    private void FfmpegDirectoryLineEditChanged(string newText)
+    {
+        Instance.FfmpegPath = ProjectSettings.GlobalizePath(newText);
+        _configFile.SetValue("Preferences", "FfmpegPath", Instance.FfmpegPath);
+        _ffmpegPath.Text = Instance.FfmpegPath;
+        _ffmpegPath.TooltipText = _ffmpegPath.Text;
+    }
+
+    private void SetupAudioDevice()
+    {
+        string[] deviceList = AudioServer.GetOutputDeviceList();
+        _audioOutputButton.Clear();
+        for(var i = 0; i<deviceList.Length; i++)
+        {
+            _audioOutputButton.AddItem(deviceList[i]);
+            if (deviceList[i].Equals((string)_configFile.GetValue("Audio", "OutputDevice", "Default")))
+            {
+                _audioOutputButton.Select(i);
+            }
+        }
+        if (_audioOutputButton.Selected == -1) // if saved audio device doesnt exist
+        {
+            _audioOutputButton.Select(0); // select default
+        }
+        _configFile.SetValue("Audio", "OutputDevice", _audioOutputButton.GetItemText(_audioOutputButton.Selected));
+    }
+
+    private void AudioOutputSelected(int index)
+    {
+        var deviceName = _audioOutputButton.GetItemText(index);
+        AudioServer.SetOutputDevice(deviceName);
+        _configFile.SetValue("Audio", "OutputDevice", deviceName);
     }
 
     private void SavePreferences()
