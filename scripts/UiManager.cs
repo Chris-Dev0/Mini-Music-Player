@@ -63,11 +63,24 @@ public partial class UiManager : Node
         private float _previousVolume;
         
         private MusicEntry _currentMusicEntry;
+        private bool _isDraggingDurationSlider;
         public override void _Ready()
         {
             SigBus.SendNotification += (type,message,duration) => SendNotification(type,message,duration);
             SigBus.SongChanged += (resource) => SongChanged(resource);
-            _durationSlider.ValueChanged += (value) => Player.Seek((float)value);
+            // Only seek when the user moves the slider. Code also changes the slider's value (each frame in _Process,
+            // and when MaxValue changes on a song change), and seeking on those changes made the next song start partway through.
+            _durationSlider.DragStarted += () => _isDraggingDurationSlider = true;
+            _durationSlider.ValueChanged += (value) =>
+            {
+                if (_isDraggingDurationSlider)
+                    Player.Seek((float)value);
+            };
+            _durationSlider.DragEnded += (_) =>
+            {
+                _isDraggingDurationSlider = false;
+                Player.Seek((float)_durationSlider.Value);
+            };
             _volumeSlider.ValueChanged += (value) => SetVolume((float)value);
             SetVolume(0);
             _volumeButton.TooltipText = "Unmute";
@@ -76,7 +89,7 @@ public partial class UiManager : Node
         
         public override void _Process(double delta)
         {
-            if (Player.Stream == null) return;
+            if (Player.Stream == null || _isDraggingDurationSlider) return;
             _durationSlider.SetValueNoSignal(Player.GetPlaybackPosition());
             var totalSeconds = ((int)(Player.GetPlaybackPosition()));
             var seconds = (totalSeconds % 60);
@@ -135,6 +148,10 @@ public partial class UiManager : Node
                 _currentMusicEntry.ChangeLabels(false);
             _currentMusicEntry = FindMusicEntry(resource);
             _currentMusicEntry?.ChangeLabels(true);
+            if (Player.Stream == null) return;
+            // Reset before changing MaxValue so the previous song's end position is never re-applied to the new song.
+            _durationSlider.SetValueNoSignal(0.0);
+            _currentSongTimeLabel.Text = "0:00";
             _durationSlider.MaxValue = Player.Stream.GetLength();
             var totalSeconds = ((int)(Player.Stream.GetLength()));
             var seconds = (totalSeconds % 60);
@@ -240,21 +257,7 @@ public partial class UiManager : Node
                 _volumeSlider.Value -= 2.0*_volumeSlider.Step;
 
             if (Input.IsActionJustPressed("PlayPause"))
-            {
-                if (Player.Stream == null) return;
-                if (Player.IsPlaying())
-                {
-                    Player.StreamPaused = true;
-                    _playPauseButton.TooltipText = "Play";
-                    _playPauseButton.Icon = _playButtonTexture;
-                }
-                else
-                {
-                    Player.StreamPaused = false;
-                    _playPauseButton.TooltipText = "Pause";
-                    _playPauseButton.Icon = _pauseButtonTexture;
-                }
-            }
+                AudioManagerInstance.TogglePlayPause();
 
             if (Input.IsActionPressed("ScrubForwards"))
             {

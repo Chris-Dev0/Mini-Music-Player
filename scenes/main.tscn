@@ -686,7 +686,7 @@ visible = false
 transient = false
 popup_window = false
 
-[connection signal="finished" from="AudioManager/AudioStreamPlayer" to="AudioManager" method="PlayNextSong"]
+[connection signal="finished" from="AudioManager/AudioStreamPlayer" to="AudioManager" method="OnSongFinished"]
 [connection signal="dir_selected" from="FileManager/FileDialog" to="AudioManager" method="NewDirectorySelected" unbinds=1]
 [connection signal="dir_selected" from="FileManager/FileDialog" to="UiManager" method="NewDirectorySelected" unbinds=1]
 [connection signal="pressed" from="PanelContainer/VBoxContainer/HeaderPanelContainer/MarginContainer/HBoxContainer/HBoxContainer/DirectoryButton" to="FileManager" method="ShowFileDialog"]

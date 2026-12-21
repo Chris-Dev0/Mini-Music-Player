@@ -146,7 +146,7 @@ public partial class PreferencesMenu : Window
         for(var i = 0; i<deviceList.Length; i++)
         {
             _audioOutputButton.AddItem(deviceList[i]);
-            if (deviceList[i] == (string)_configFile.GetValue("Audio", "OutputDevice", "Default"))
+            if (deviceList[i].Equals((string)_configFile.GetValue("Audio", "OutputDevice", "Default")))
             {
                 _audioOutputButton.Select(i);
             }

@@ -7,13 +7,18 @@ using static Global;
 /// <summary>
 /// Handles audio playback and manages the song queue.
 /// </summary>
+/// <remarks>
+/// The queue always holds every song in the current directory, in play order. <see cref="_queueIndex"/> points at the
+/// song that is currently playing, so skipping forward/back is just moving the index. Without shuffle the play order is
+/// the directory order; with shuffle it is a random order starting at the song that was playing when shuffle was set up.
+/// </remarks>
 public partial class AudioManager : Node
 {
     [Export]
     private Button _playPauseButton;
     [Export]
     private Button _skipBackButton;
-    [Export] 
+    [Export]
     private Button _skipForwardButton;
     [Export]
     private Button _trackRepeatButton;
@@ -35,13 +40,16 @@ public partial class AudioManager : Node
     private Texture2D _shuffleButtonTexture;
     [Export]
     private Texture2D _noShuffleButtonTexture;
-    
+
+    /// <summary>
+    /// Pressing skip back after this many seconds of playback restarts the current song instead of going to the previous one.
+    /// </summary>
+    private const float RestartThresholdSeconds = 1.0f;
+
     private AudioStreamPlayer _player;
-    private readonly List<MusicResource>  _queue = new();
+    private readonly List<MusicResource> _queue = new();
+    private int _queueIndex = -1;
     private bool _shuffleToggle;
-    private MusicResource _nextSong;
-    private MusicResource _currentSong;
-    private int _queueIndex;
     private readonly Random _random = new();
     private FileManager _fileManager;
     private enum TrackRepeat
@@ -51,7 +59,8 @@ public partial class AudioManager : Node
         PlaylistRepeat
     }
     private TrackRepeat _currentTrackRepeat;
-    
+
+    private MusicResource CurrentSong => _queueIndex >= 0 && _queueIndex < _queue.Count ? _queue[_queueIndex] : null;
 
     public override void _Ready()
     {
@@ -61,166 +70,193 @@ public partial class AudioManager : Node
         _shuffleToggle = false;
         _fileManager = Global.FileManagerInstance;
     }
+
     /// <summary>
     /// Clear the queue and stop the music when a new directory is selected.
     /// </summary>
     private void NewDirectorySelected()
     {
+        _player.Stop();
         _player.Stream = null;
-        _currentSong = null;
-        _queueIndex = 0;
         _queue.Clear();
+        _queueIndex = -1;
     }
-    
+
     /// <summary>
-    /// When a music entry is selected from the song list, create a new queue with <see cref="SetupQueue"/> and start playing the new song
+    /// When a music entry is selected from the song list, rebuild the queue around it and start playing it.
     /// </summary>
-    /// <param name="resource"></param>
     private void MusicEntrySelected(MusicResource resource)
     {
-        SetupQueue(resource);
-        SongChanged(resource);
-        _playPauseButton.Icon = _pauseButtonTexture;
+        BuildQueue(resource);
+        PlayCurrent();
     }
-    /// <summary>
-    /// Sets up the song queue based on the selected song, current shuffle and repeat settings, and the global music resource list. Called when a new song is selected from the song list or when skip forward/backward is pressed.
-    /// </summary>
-    /// <param name="resource">The first/current song in the queue</param>
 
-    private void SetupQueue(MusicResource resource)
-    {
-            var startIndex = Instance.MusicResources.IndexOf(resource);
-            _currentSong = resource;
-            _queue.Clear();
-            _queue.AddRange(Instance.MusicResources.GetRange(startIndex, Instance.MusicResources.Count - startIndex));
-            if (_currentTrackRepeat == TrackRepeat.PlaylistRepeat && startIndex > 0 || _shuffleToggle)
-            {
-                _queue.AddRange(Instance.MusicResources.GetRange(0, startIndex));
-                if (_shuffleToggle)
-                {
-                    var shuffledQueue = _queue.OrderBy(_ => _random.Next()).ToList();
-                    _queue.Clear();
-                    _queue.AddRange(shuffledQueue);
-                    _queue.Remove(resource);
-                    _queue.Insert(0, resource);
-                }
-            }
-            _queueIndex = _queue.IndexOf(resource);
-            SetNextSong();
-    }
     /// <summary>
-    /// Determines the next song to play based on the current song, shuffle and repeat settings, and the song queue. Called from <c>SetupQueue</c> and when a song finishes playing.
+    /// Rebuilds the queue from the global music list so that <paramref name="current"/> is the song at <see cref="_queueIndex"/>.
+    /// Without shuffle the queue is the directory order; with shuffle it is <paramref name="current"/> followed by every other song in random order.
     /// </summary>
-    private void SetNextSong()
+    private void BuildQueue(MusicResource current)
     {
-        if (_currentTrackRepeat == TrackRepeat.SingleTrackRepeat)
+        _queue.Clear();
+        if (_shuffleToggle)
         {
-            _nextSong = _currentSong;
+            _queue.AddRange(Instance.MusicResources.Where(song => song != current).OrderBy(_ => _random.Next()));
+            _queue.Insert(0, current);
+            _queueIndex = 0;
         }
         else
         {
-            if (_queueIndex+1 < _queue.Count)
-            {
-                _nextSong = _queue[_queueIndex+1];
-            }
-            else if (_currentTrackRepeat == TrackRepeat.PlaylistRepeat)
-            {
-                SetupQueue(_queue[_queueIndex+1]);
-            }
-            else
-            {
-                _nextSong = null;
-            }
+            _queue.AddRange(Instance.MusicResources);
+            _queueIndex = _queue.IndexOf(current);
         }
     }
+
     /// <summary>
-    /// Plays the next song in the queue when the current song finishes, or when skip forward is pressed.
+    /// Reshuffles the whole queue for another pass in Playlist Repeat, making sure the song that just played is not first.
     /// </summary>
-    private void PlayNextSong()
+    private void Reshuffle()
     {
-        if (_nextSong == null) return;
-        SongChanged(_nextSong);
-        _queueIndex = _queue.IndexOf(_nextSong);
-        SetNextSong();
+        var lastSong = CurrentSong;
+        var shuffled = _queue.OrderBy(_ => _random.Next()).ToList();
+        if (shuffled.Count > 1 && shuffled[0] == lastSong)
+            (shuffled[0], shuffled[^1]) = (shuffled[^1], shuffled[0]);
+        _queue.Clear();
+        _queue.AddRange(shuffled);
     }
-    
+
     /// <summary>
-    /// Handles changing the current song, including loading the new song into the AudioStreamPlayer, starting playback, and emitting the SongChanged signal.
+    /// Moves to the next song in the queue, wrapping around when Playlist Repeat is on.
     /// </summary>
-    /// <param name="resource"></param>
-    private void SongChanged(MusicResource resource)
+    /// <returns>False if the end of the queue was reached and nothing should play next.</returns>
+    private bool AdvanceQueue()
     {
+        if (_queue.Count == 0) return false;
+        if (_queueIndex + 1 < _queue.Count)
+        {
+            _queueIndex++;
+            return true;
+        }
+        if (_currentTrackRepeat != TrackRepeat.PlaylistRepeat) return false;
+        if (_shuffleToggle)
+            Reshuffle();
+        _queueIndex = 0;
+        return true;
+    }
+
+    /// <summary>
+    /// Moves to the previous song in the queue, wrapping around when Playlist Repeat is on.
+    /// </summary>
+    /// <returns>False if already at the start of the queue.</returns>
+    private bool RewindQueue()
+    {
+        if (_queue.Count == 0) return false;
+        if (_queueIndex > 0)
+        {
+            _queueIndex--;
+            return true;
+        }
+        if (_currentTrackRepeat != TrackRepeat.PlaylistRepeat) return false;
+        _queueIndex = _queue.Count - 1;
+        return true;
+    }
+
+    /// <summary>
+    /// Loads the song at <see cref="_queueIndex"/> into the AudioStreamPlayer, starts it from the beginning, and emits the SongChanged signal.
+    /// </summary>
+    private void PlayCurrent()
+    {
+        var song = CurrentSong;
+        if (song == null) return;
         _player.Stop();
-        _player.Stream=_fileManager.LoadMusicResource(resource.Path);
-        _fileManager.LoadAlbumArt(resource);
+        var stream = _fileManager.LoadMusicResource(song.Path);
+        if (stream == null)
+        {
+            _player.Stream = null;
+            SetPlayButtonState(false);
+            SigBus.EmitSignal(nameof(SigBus.SendNotification), 1, $"Could not play {song.Name}", 2.0f);
+            return;
+        }
+        _player.Stream = stream;
+        _fileManager.LoadAlbumArt(song);
         _player.Play(0.0f);
-        _playPauseButton.Icon = _pauseButtonTexture;
-        _playPauseButton.TooltipText = "Pause";
-        SigBus.EmitSignal(nameof(SigBus.SongChanged),resource);
-        
+        SetPlayButtonState(true);
+        SigBus.EmitSignal(nameof(SigBus.SongChanged), song);
     }
+
     /// <summary>
-    /// Handles play/pause button presses, toggling playback of the current song and updating the button icon and tooltip.
+    /// Connected to the AudioStreamPlayer's <c>finished</c> signal: repeats the song, plays the next one, or stops at the end of the queue.
     /// </summary>
-    private void _playPauseButtonPressed()
+    private void OnSongFinished()
+    {
+        if (CurrentSong == null) return;
+        if (_currentTrackRepeat == TrackRepeat.SingleTrackRepeat || AdvanceQueue())
+        {
+            PlayCurrent();
+        }
+        else
+        {
+            SetPlayButtonState(false);
+        }
+    }
+
+    /// <summary>
+    /// Toggles playback. If the queue has finished, the current song starts again from the beginning.
+    /// </summary>
+    public void TogglePlayPause()
     {
         if (_player.Stream == null) return;
-        if (_player.IsPlaying())
+        if (_player.Playing)
         {
             _player.StreamPaused = true;
-            _playPauseButton.TooltipText = "Play";
-            _playPauseButton.Icon = _playButtonTexture;
+            SetPlayButtonState(false);
+        }
+        else if (_player.StreamPaused)
+        {
+            _player.StreamPaused = false;
+            SetPlayButtonState(true);
         }
         else
         {
-            _player.StreamPaused = false;
-            _playPauseButton.TooltipText = "Pause";
-            _playPauseButton.Icon = _pauseButtonTexture;
+            _player.Play(0.0f);
+            SetPlayButtonState(true);
         }
-        
     }
+
+    private void SetPlayButtonState(bool playing)
+    {
+        _playPauseButton.Icon = playing ? _pauseButtonTexture : _playButtonTexture;
+        _playPauseButton.TooltipText = playing ? "Pause" : "Play";
+    }
+
+    private void _playPauseButtonPressed()
+    {
+        TogglePlayPause();
+    }
+
     private void _skipBackButtonPressed()
     {
         if (_player.Stream == null) return;
-        if (_player.GetPlaybackPosition() > 1 )
+        if (_player.GetPlaybackPosition() > RestartThresholdSeconds || !RewindQueue())
         {
-            _player.Seek(0.0f);
+            if (_player.Playing)
+                _player.Seek(0.0f);
+            else
+                PlayCurrent();
+            return;
         }
-        else
-        {
-            if (_currentTrackRepeat is TrackRepeat.NoRepeat or TrackRepeat.PlaylistRepeat && Instance.MusicResources.IndexOf(_currentSong) != 0)
-            {
-                SetupQueue(Instance.MusicResources[Instance.MusicResources.IndexOf(_currentSong)-1]);
-                SongChanged(_currentSong);
-            }
-            else if (_currentTrackRepeat == TrackRepeat.PlaylistRepeat && _queueIndex == 0)
-            {
-                SetupQueue(_queue[_queue.Count - 1]);
-                SongChanged(_currentSong);
-            }
-            else if (_currentTrackRepeat == TrackRepeat.SingleTrackRepeat)
-            {
-                SetNextSong();
-                PlayNextSong();
-            }
-        }
+        PlayCurrent();
     }
+
+    /// <summary>
+    /// Skips to the next song. Single Track Repeat only applies when a song finishes on its own, so skipping still moves on.
+    /// </summary>
     private void _skipForwardButtonPressed()
     {
         if (_player.Stream == null) return;
-        PlayNextSong();
-        if (_currentTrackRepeat == TrackRepeat.SingleTrackRepeat)
-        {
-            SetupQueue(_currentSong);
-        }
-        else
-        {
-            if (_queueIndex < _queue.Count - 1)
-            {
-                SetupQueue(_queue[_queueIndex]);
-            }
-        }
+        if (AdvanceQueue())
+            PlayCurrent();
     }
+
     private void _trackRepeatButtonPressed()
     {
         switch (_currentTrackRepeat)
@@ -228,7 +264,6 @@ public partial class AudioManager : Node
             case TrackRepeat.NoRepeat:
                 _currentTrackRepeat = TrackRepeat.SingleTrackRepeat;
                 _trackRepeatButton.Icon = _trackSingleRepeatIcon;
-                SetNextSong();
                 break;
             case TrackRepeat.SingleTrackRepeat:
                 _currentTrackRepeat = TrackRepeat.PlaylistRepeat;
@@ -239,18 +274,13 @@ public partial class AudioManager : Node
                 _trackRepeatButton.Icon = _trackNoRepeatIcon;
                 break;
         }
-        if (_currentSong != null)
-        {
-            SetupQueue(_currentSong);
-        }
     }
+
     private void _shuffleButtonPressed()
     {
-        _shuffleButton.Icon = _shuffleToggle ? _noShuffleButtonTexture : _shuffleButtonTexture;
         _shuffleToggle = !_shuffleToggle;
-        if (_player.Stream != null)
-        {
-            SetupQueue(_currentSong);
-        }
+        _shuffleButton.Icon = _shuffleToggle ? _shuffleButtonTexture : _noShuffleButtonTexture;
+        if (CurrentSong != null)
+            BuildQueue(CurrentSong);
     }
 }
